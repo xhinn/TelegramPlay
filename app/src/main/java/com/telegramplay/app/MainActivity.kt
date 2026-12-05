@@ -292,8 +292,8 @@ private fun LayarPutar(ep: EpisodeTelegram, onKembali: () -> Unit) {
             .setBufferDurationsMs(
                 50_000, // minBufferMs
                 100_000, // maxBufferMs
-                10_000, // bufferForPlaybackMs
-                10_000, // bufferForPlaybackAfterRebufferMs
+                2_500, // bufferForPlaybackMs — mulai lebih cepat (dulu 10_000)
+                5_000, // bufferForPlaybackAfterRebufferMs — lanjut lebih cepat sesudah macet (dulu 10_000)
             )
             .build()
         ExoPlayer.Builder(konteks)
