@@ -219,17 +219,13 @@ private fun LayarPutar(ep: EpisodeTelegram, onKembali: () -> Unit) {
 
     LaunchedEffect(player, ep) {
         val urlPutar = "$API_PUTAR?sumber=telegram&mal=${ep.mal}&ep=${ep.ep}"
-        val urlSub =
-            "https://raw.githubusercontent.com/xhinn/data-aplikasi/main/hls/telegram/${ep.mal}-e${ep.ep}-sub-id.vtt"
-        val sub = MediaItem.SubtitleConfiguration.Builder(Uri.parse(urlSub))
-            .setMimeType(MimeTypes.TEXT_VTT)
-            .setLanguage("id")
-            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-            .build()
+        // UJI: sub dilepas dulu untuk memastikan apakah sub yang
+        // membuat aplikasi keluar sendiri saat putar. Sub .vtt sudah
+        // diperiksa dari VM (314 cue, timestamp bersih) tapi tetap
+        // dicurigai karena aplikasi keluar tepat saat putar dimulai.
         val item = MediaItem.Builder()
             .setUri(urlPutar)
             .setMimeType(MimeTypes.APPLICATION_M3U8)
-            .setSubtitleConfigurations(listOf(sub))
             .build()
         player.setMediaItem(item)
         player.prepare()
