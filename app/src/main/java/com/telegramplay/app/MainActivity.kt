@@ -1,0 +1,230 @@
+package com.telegramplay.app
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+private const val DAFTAR_URL =
+    "https://raw.githubusercontent.com/xhinn/data-aplikasi/main/hls/telegram/daftar.json"
+private const val API_PUTAR = "https://animekit-api.pages.dev/api/putar"
+
+private data class EpisodeTelegram(val mal: Int, val ep: Int, val judul: String)
+
+private fun ambilTeks(url: String): String? {
+    val koneksi = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 15000
+        readTimeout = 20000
+        setRequestProperty("User-Agent", "TelegramPlay/1.0")
+    }
+    return try {
+        if (koneksi.responseCode !in 200..299) return null
+        koneksi.inputStream.bufferedReader(Charsets.UTF_8).readText()
+    } catch (_: Exception) {
+        null
+    } finally {
+        koneksi.disconnect()
+    }
+}
+
+private fun judulDariJikan(mal: Int): String {
+    val teks = ambilTeks("https://api.jikan.moe/v4/anime/$mal") ?: return "MAL $mal"
+    return try {
+        val data = JSONObject(teks).optJSONObject("data") ?: return "MAL $mal"
+        val judul = data.optString("title_english").ifBlank { data.optString("title") }
+        judul.ifBlank { "MAL $mal" }
+    } catch (_: Exception) {
+        "MAL $mal"
+    }
+}
+
+private fun ambilDaftar(): List<EpisodeTelegram> {
+    val teks = ambilTeks(DAFTAR_URL) ?: return emptyList()
+    val hasil = mutableListOf<EpisodeTelegram>()
+    return try {
+        val obj = JSONObject(teks)
+        val kunci = obj.keys()
+        while (kunci.hasNext()) {
+            val mal = kunci.next().toIntOrNull() ?: continue
+            val arr = obj.optJSONArray(mal.toString()) ?: continue
+            val judul = judulDariJikan(mal)
+            for (i in 0 until arr.length()) {
+                val ep = arr.optInt(i, -1)
+                if (ep > 0) hasil.add(EpisodeTelegram(mal, ep, judul))
+            }
+        }
+        hasil.sortedWith(compareBy({ it.judul }, { it.ep }))
+    } catch (_: Exception) {
+        hasil
+    }
+}
+
+@UnstableApi
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme {
+                var daftar by remember { mutableStateOf<List<EpisodeTelegram>?>(null) }
+                var galatDaftar by remember { mutableStateOf<String?>(null) }
+                var putar by remember { mutableStateOf<EpisodeTelegram?>(null) }
+
+                LaunchedEffect(Unit) {
+                    val isi = withContext(Dispatchers.IO) { ambilDaftar() }
+                    if (isi.isEmpty()) galatDaftar = "Belum ada episode di Telegram, atau tidak bisa memuat daftar."
+                    daftar = isi
+                }
+
+                val target = putar
+                if (target == null) {
+                    LayarDaftar(daftar, galatDaftar) { putar = it }
+                } else {
+                    LayarPutar(target) { putar = null }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LayarDaftar(
+    daftar: List<EpisodeTelegram>?,
+    galat: String?,
+    onPilih: (EpisodeTelegram) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Pemutar Telegram", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Video yang sudah diunggah ke Telegram. Ketuk episode untuk memutar.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        when {
+            daftar == null -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            }
+            daftar.isEmpty() -> {
+                Text(galat ?: "Belum ada episode.")
+            }
+            else -> {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(daftar, key = { "${it.mal}-${it.ep}" }) { ep ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth().clickable { onPilih(ep) },
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text(ep.judul, style = MaterialTheme.typography.titleMedium)
+                                Text("Episode ${ep.ep} • Telegram 1080p")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+private fun LayarPutar(ep: EpisodeTelegram, onKembali: () -> Unit) {
+    val konteks = LocalContext.current
+    var galat by remember { mutableStateOf<String?>(null) }
+
+    val player = remember {
+        ExoPlayer.Builder(konteks).build().apply {
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    galat = "Gagal memutar (kode ${error.errorCode}): ${error.message ?: "-"}"
+                }
+            })
+        }
+    }
+
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+
+    LaunchedEffect(player, ep) {
+        val urlPutar = "$API_PUTAR?sumber=telegram&mal=${ep.mal}&ep=${ep.ep}"
+        val urlSub =
+            "https://raw.githubusercontent.com/xhinn/data-aplikasi/main/hls/telegram/${ep.mal}-e${ep.ep}-sub-id.vtt"
+        val sub = MediaItem.SubtitleConfiguration.Builder(Uri.parse(urlSub))
+            .setMimeType(MimeTypes.TEXT_VTT)
+            .setLanguage("id")
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
+        val item = MediaItem.Builder()
+            .setUri(urlPutar)
+            .setMimeType(MimeTypes.APPLICATION_M3U8)
+            .setSubtitleConfigurations(listOf(sub))
+            .build()
+        player.setMediaItem(item)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = true
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("${ep.judul} — Episode ${ep.ep}", style = MaterialTheme.typography.titleMedium)
+            Text("Sub Indonesia (bila tersedia di Telegram).", style = MaterialTheme.typography.bodySmall)
+            if (galat != null) {
+                Text(galat!!, style = MaterialTheme.typography.bodyMedium)
+            }
+            Button(onClick = onKembali) { Text("Kembali ke daftar") }
+        }
+    }
+}
