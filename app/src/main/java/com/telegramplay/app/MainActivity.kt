@@ -79,6 +79,9 @@ private fun judulDariJikan(mal: Int): String {
 }
 
 private fun ambilDaftar(): List<EpisodeTelegram> {
+    // Daftar saja dulu (cepat). Judul dari Jikan diambil belakangan
+    // supaya daftar langsung tampil dan bisa diketuk, tidak menunggu
+    // Jikan yang bisa lambat.
     val teks = ambilTeks(DAFTAR_URL) ?: return emptyList()
     val hasil = mutableListOf<EpisodeTelegram>()
     return try {
@@ -87,13 +90,12 @@ private fun ambilDaftar(): List<EpisodeTelegram> {
         while (kunci.hasNext()) {
             val mal = kunci.next().toIntOrNull() ?: continue
             val arr = obj.optJSONArray(mal.toString()) ?: continue
-            val judul = judulDariJikan(mal)
             for (i in 0 until arr.length()) {
                 val ep = arr.optInt(i, -1)
-                if (ep > 0) hasil.add(EpisodeTelegram(mal, ep, judul))
+                if (ep > 0) hasil.add(EpisodeTelegram(mal, ep, "MAL $mal"))
             }
         }
-        hasil.sortedWith(compareBy({ it.judul }, { it.ep }))
+        hasil.sortedWith(compareBy({ it.mal }, { it.ep }))
     } catch (_: Exception) {
         hasil
     }
@@ -108,16 +110,34 @@ class MainActivity : ComponentActivity() {
                 var daftar by remember { mutableStateOf<List<EpisodeTelegram>?>(null) }
                 var galatDaftar by remember { mutableStateOf<String?>(null) }
                 var putar by remember { mutableStateOf<EpisodeTelegram?>(null) }
+                var muatUlang by remember { mutableStateOf(0) }
 
-                LaunchedEffect(Unit) {
+                LaunchedEffect(muatUlang) {
+                    // Daftar tampil dulu (cepat), judul menyusul.
                     val isi = withContext(Dispatchers.IO) { ambilDaftar() }
                     if (isi.isEmpty()) galatDaftar = "Belum ada episode di Telegram, atau tidak bisa memuat daftar."
                     daftar = isi
+                    // Judul dari Jikan di latar, satu-satu; bila gagal,
+                    // judul cadangan "MAL <id>" tetap tampil.
+                    if (isi.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            val perMal = isi.map { it.mal }.distinct()
+                            val judulBaru = perMal.associateWith { judulDariJikan(it) }
+                            daftar = isi.map { ep ->
+                                ep.copy(judul = judulBaru[ep.mal] ?: ep.judul)
+                            }.sortedWith(compareBy({ it.judul }, { it.ep }))
+                        }
+                    }
                 }
 
                 val target = putar
                 if (target == null) {
-                    LayarDaftar(daftar, galatDaftar) { putar = it }
+                    LayarDaftar(daftar, galatDaftar, onPilih = { putar = it }) {
+                        // Coba lagi: muat ulang daftar.
+                        galatDaftar = null
+                        daftar = null
+                        muatUlang++
+                    }
                 } else {
                     LayarPutar(target) { putar = null }
                 }
@@ -131,6 +151,7 @@ private fun LayarDaftar(
     daftar: List<EpisodeTelegram>?,
     galat: String?,
     onPilih: (EpisodeTelegram) -> Unit,
+    onCobaLagi: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -144,11 +165,15 @@ private fun LayarDaftar(
         when {
             daftar == null -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator()
+                        Text("Memuat daftar…", style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
             daftar.isEmpty() -> {
                 Text(galat ?: "Belum ada episode.")
+                Button(onClick = onCobaLagi) { Text("Coba lagi") }
             }
             else -> {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
