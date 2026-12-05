@@ -3,6 +3,7 @@ package com.telegramplay.app
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -170,6 +171,10 @@ private fun LayarDaftar(
 @UnstableApi
 @Composable
 private fun LayarPutar(ep: EpisodeTelegram, onKembali: () -> Unit) {
+    // Tombol kembali sistem di layar putar -> kembali ke daftar dulu
+    // (bukan langsung menutup aplikasi). Di daftar, tombol kembali
+    // sistem menutup aplikasi seperti biasa.
+    BackHandler { onKembali() }
     val konteks = LocalContext.current
     var galat by remember { mutableStateOf<String?>(null) }
 
