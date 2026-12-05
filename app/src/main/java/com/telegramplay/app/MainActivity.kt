@@ -1,6 +1,6 @@
 package com.telegramplay.app
 
-import android.net.Uri
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -31,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -42,8 +41,12 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private const val DAFTAR_URL =
     "https://raw.githubusercontent.com/xhinn/data-aplikasi/main/hls/telegram/daftar.json"
@@ -101,16 +104,75 @@ private fun ambilDaftar(): List<EpisodeTelegram> {
     }
 }
 
+// ---- Deteksi bug (crash + galat putar) ----
+// Tiap galat/crash ditulis ke berkas bug-terakhir.txt di penyimpanan
+// aplikasi. Saat aplikasi dibuka lagi, isi berkas itu tampil di layar
+// daftar supaya bisa difoto dan dikirim — jadi penyebab aplikasi
+// keluar sendiri bisa dibaca tanpa ADB.
+private const val BERKAS_BUG = "bug-terakhir.txt"
+
+private fun capWaktu(): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+
+private fun simpanBug(konteks: Context, judul: String, isi: String) {
+    try {
+        val berkas = File(konteks.filesDir, BERKAS_BUG)
+        val lama = if (berkas.exists()) berkas.readText() else ""
+        // Simpan yang terbaru di atas, potong supaya tidak membesar.
+        val baru = "=== $judul — ${capWaktu()} ===\n$isi\n\n"
+        berkas.writeText((baru + lama).take(8000))
+    } catch (_: Exception) {
+    }
+}
+
+private fun bacaBug(konteks: Context): String? {
+    return try {
+        val berkas = File(konteks.filesDir, BERKAS_BUG)
+        if (berkas.exists()) berkas.readText().ifBlank { null } else null
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun hapusBug(konteks: Context) {
+    try {
+        File(konteks.filesDir, BERKAS_BUG).delete()
+    } catch (_: Exception) {
+    }
+}
+
+private fun pasangDeteksiBug(konteks: Context) {
+    val lama = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+        try {
+            val jejak = error.stackTraceToString().take(4000)
+            simpanBug(
+                konteks,
+                "CRASH di thread ${thread.name}",
+                "${error.javaClass.name}: ${error.message}\n$jejak",
+            )
+        } catch (_: Exception) {
+        }
+        lama?.uncaughtException(thread, error)
+    }
+}
+
 @UnstableApi
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pasangDeteksiBug(applicationContext)
         setContent {
             MaterialTheme {
                 var daftar by remember { mutableStateOf<List<EpisodeTelegram>?>(null) }
                 var galatDaftar by remember { mutableStateOf<String?>(null) }
                 var putar by remember { mutableStateOf<EpisodeTelegram?>(null) }
                 var muatUlang by remember { mutableStateOf(0) }
+                var logBug by remember { mutableStateOf<String?>(null) }
+
+                LaunchedEffect(Unit) {
+                    logBug = withContext(Dispatchers.IO) { bacaBug(applicationContext) }
+                }
 
                 LaunchedEffect(muatUlang) {
                     // Daftar tampil dulu (cepat), judul menyusul.
@@ -132,12 +194,15 @@ class MainActivity : ComponentActivity() {
 
                 val target = putar
                 if (target == null) {
-                    LayarDaftar(daftar, galatDaftar, onPilih = { putar = it }) {
+                    LayarDaftar(daftar, galatDaftar, logBug, onPilih = { putar = it }, onCobaLagi = {
                         // Coba lagi: muat ulang daftar.
                         galatDaftar = null
                         daftar = null
                         muatUlang++
-                    }
+                    }, onHapusBug = {
+                        hapusBug(applicationContext)
+                        logBug = null
+                    })
                 } else {
                     LayarPutar(target) { putar = null }
                 }
@@ -150,8 +215,10 @@ class MainActivity : ComponentActivity() {
 private fun LayarDaftar(
     daftar: List<EpisodeTelegram>?,
     galat: String?,
+    logBug: String?,
     onPilih: (EpisodeTelegram) -> Unit,
     onCobaLagi: () -> Unit,
+    onHapusBug: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -162,6 +229,15 @@ private fun LayarDaftar(
             "Video yang sudah diunggah ke Telegram. Ketuk episode untuk memutar.",
             style = MaterialTheme.typography.bodyMedium,
         )
+        if (logBug != null) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Catatan bug terakhir (foto lalu kirim):", style = MaterialTheme.typography.titleSmall)
+                    Text(logBug, style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = onHapusBug) { Text("Hapus catatan bug") }
+                }
+            }
+        }
         when {
             daftar == null -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -207,7 +283,11 @@ private fun LayarPutar(ep: EpisodeTelegram, onKembali: () -> Unit) {
         ExoPlayer.Builder(konteks).build().apply {
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
-                    galat = "Gagal memutar (kode ${error.errorCode}): ${error.message ?: "-"}"
+                    val pesan = "Gagal memutar (kode ${error.errorCode}): ${error.message ?: "-"}"
+                    galat = pesan
+                    // Catat juga ke berkas bug supaya terbaca di layar daftar.
+                    val sebab = error.cause?.let { "\nPenyebab: ${it.javaClass.name}: ${it.message}" } ?: ""
+                    simpanBug(konteks, "GALAT PUTAR", "$pesan$sebab")
                 }
             })
         }
