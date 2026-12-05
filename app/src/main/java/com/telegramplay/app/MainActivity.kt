@@ -38,6 +38,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
@@ -282,7 +283,20 @@ private fun LayarPutar(ep: EpisodeTelegram, onKembali: () -> Unit) {
     var galat by remember { mutableStateOf<String?>(null) }
 
     val player = remember {
-        ExoPlayer.Builder(konteks).build().apply {
+        // Buffer lebih besar supaya tidak sering macet di 4G: simpan
+        // sampai 100 detik ke depan, dan tunggu 10 detik terisi
+        // sebelum mulai / lanjut sesudah macet.
+        val kontrolMuat = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                50_000, // minBufferMs
+                100_000, // maxBufferMs
+                10_000, // bufferForPlaybackMs
+                10_000, // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+        ExoPlayer.Builder(konteks)
+            .setLoadControl(kontrolMuat)
+            .build().apply {
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
                     val pesan = "Gagal memutar (kode ${error.errorCode}): ${error.message ?: "-"}"
