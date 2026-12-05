@@ -1,6 +1,7 @@
 package com.telegramplay.app
 
 import android.content.Context
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -31,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -299,13 +301,20 @@ private fun LayarPutar(ep: EpisodeTelegram, onKembali: () -> Unit) {
 
     LaunchedEffect(player, ep) {
         val urlPutar = "$API_PUTAR?sumber=telegram&mal=${ep.mal}&ep=${ep.ep}"
-        // UJI: sub dilepas dulu untuk memastikan apakah sub yang
-        // membuat aplikasi keluar sendiri saat putar. Sub .vtt sudah
-        // diperiksa dari VM (314 cue, timestamp bersih) tapi tetap
-        // dicurigai karena aplikasi keluar tepat saat putar dimulai.
+        // Sub dikembalikan: penyebab crash ternyata BUKAN sub, melainkan
+        // R8 yang membuang HlsMediaSource$Factory (catatan bug 20:24) —
+        // sudah dijaga di proguard-rules.pro.
+        val urlSub =
+            "https://raw.githubusercontent.com/xhinn/data-aplikasi/main/hls/telegram/${ep.mal}-e${ep.ep}-sub-id.vtt"
+        val sub = MediaItem.SubtitleConfiguration.Builder(Uri.parse(urlSub))
+            .setMimeType(MimeTypes.TEXT_VTT)
+            .setLanguage("id")
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
         val item = MediaItem.Builder()
             .setUri(urlPutar)
             .setMimeType(MimeTypes.APPLICATION_M3U8)
+            .setSubtitleConfigurations(listOf(sub))
             .build()
         player.setMediaItem(item)
         player.prepare()
