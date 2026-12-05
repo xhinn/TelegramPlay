@@ -1,5 +1,6 @@
 package com.telegramplay.app
 
+import android.graphics.Color
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
@@ -40,6 +41,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -342,6 +344,18 @@ private fun LayarPutar(ep: EpisodeTelegram, onKembali: () -> Unit) {
                     PlayerView(ctx).apply {
                         this.player = player
                         useController = true
+                        // Gaya sub fansub: teks putih, garis tepi hitam,
+                        // tanpa kotak hitam di belakang teks.
+                        subtitleView?.setStyle(
+                            CaptionStyleCompat(
+                                Color.WHITE, // warna teks
+                                Color.TRANSPARENT, // latar teks (tanpa kotak hitam)
+                                Color.TRANSPARENT, // latar jendela
+                                CaptionStyleCompat.EDGE_TYPE_OUTLINE, // tepi garis luar
+                                Color.BLACK, // warna garis tepi
+                                null, // jenis huruf bawaan
+                            ),
+                        )
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
