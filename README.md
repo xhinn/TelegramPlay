@@ -1,4 +1,6 @@
 # Anime.id
 
-Katalog animeid-api.vercel.app, stream HLS langsung via resolver Altare (bukan embed), sub Indonesia overlay.
+Katalog + stream HLS langsung dari API sendiri animeid-api.vercel.app
+(sumber zip multi-sumber: Anikoto/AniList/Kitsu/Jikan + MegaPlay),
+sub Indonesia overlay. Terpisah dari Animekit.
 Branch CI saja; main TelegramPlay tidak ditimpa.
