@@ -49,7 +49,6 @@ import java.net.URL
 import java.net.URLEncoder
 
 private const val API = "https://animeid-api.vercel.app"
-private const val RESOLVER = "https://animekit.go.altare.global"
 private const val UA = "Mozilla/5.0 (Linux; Android 14; SM-A155F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 data class Judul(
@@ -73,10 +72,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
-private fun normalisasi(u: String): String =
-    u.replace("http://sg-sgp07.altare.global:29470", RESOLVER)
-        .replace(Regex("^http://sg-sgp\\d+\\.altare\\.global:\\d+"), RESOLVER)
 
 private suspend fun ambilTeks(url: String): String = withContext(Dispatchers.IO) {
     val c = URL(url).openConnection() as HttpURLConnection
@@ -120,26 +115,29 @@ private suspend fun detail(j: Judul): Detail {
     return Detail(merged, o.optString("description"), eps)
 }
 
-private suspend fun daftarStream(anilistId: Int, ep: Int): List<StreamInfo> {
-    val root = JSONObject(ambilTeks("$RESOLVER/api/stream/$anilistId-$ep?source=miruro"))
-    val data = root.optJSONObject("data") ?: root
-    val streams = data.optJSONArray("streams") ?: throw Exception("Stream kosong")
+private suspend fun daftarStream(judul: Judul, ep: Int): List<StreamInfo> {
+    // Sumber stream Anime.id sendiri: API zip multi-sumber di Vercel.
+    val root = JSONObject(ambilTeks("$API/api/anime/${judul.provider}/${judul.providerId}/episode/$ep/stream"))
+    val streams = root.optJSONArray("streams") ?: throw Exception(root.optString("error", "Stream kosong"))
     if (streams.length() == 0) throw Exception("Stream kosong")
     return (0 until streams.length()).map { idx ->
-    val s = streams.getJSONObject(idx)
-    val h = mutableMapOf<String, String>()
-    s.optJSONObject("headers")?.let { ho ->
-        ho.keys().forEach { k -> h[k] = ho.optString(k) }
-    }
-    if (!h.containsKey("User-Agent")) h["User-Agent"] = UA
-    var sub: String? = null
-    val subs = s.optJSONArray("subtitles")
-    if (subs != null) for (i in 0 until subs.length()) {
-        val x = subs.getJSONObject(i)
-        if (x.optString("bahasa") == "id") { sub = normalisasi(x.optString("url")); break }
-    }
-    StreamInfo(normalisasi(s.optString("url")), h, sub,
-        listOf(s.optString("provider"), s.optString("quality")).filter { it.isNotBlank() }.joinToString(" "))
+        val s = streams.getJSONObject(idx)
+        val h = mutableMapOf<String, String>()
+        s.optJSONObject("headers")?.let { ho ->
+            ho.keys().forEach { k -> h[k] = ho.optString(k) }
+        }
+        if (!h.containsKey("User-Agent")) h["User-Agent"] = UA
+        var sub: String? = null
+        val subs = s.optJSONArray("subtitles")
+        if (subs != null) for (i in 0 until subs.length()) {
+            val x = subs.getJSONObject(i)
+            val label = x.optString("label")
+            if (label.contains("Indonesian", true) || label.contains("Indonesia", true)) {
+                sub = x.optString("file").ifBlank { null }; break
+            }
+        }
+        StreamInfo(s.optString("url"), h, sub,
+            listOf(s.optString("provider"), s.optString("route")).filter { it.isNotBlank() }.joinToString(" "))
     }.filter { it.url.isNotBlank() }.distinctBy { it.url }
 }
 
@@ -325,8 +323,6 @@ private fun DetailScreen(judul: Judul, kembali: () -> Unit, putar: (Int) -> Unit
                 }
                 Spacer(Modifier.height(16.dp))
                 Text("Episode", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                if (d != null && d.judul.anilistId == null)
-                    Text("Sumber stream belum tersedia untuk judul ini.", color = Color.Gray)
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -336,7 +332,7 @@ private fun DetailScreen(judul: Judul, kembali: () -> Unit, putar: (Int) -> Unit
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (ep in row) {
-                        Button(onClick = { putar(ep) }, enabled = d.judul.anilistId != null,
+                        Button(onClick = { putar(ep) },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 8.dp)) {
                             Text("$ep", fontSize = 13.sp)
@@ -362,11 +358,9 @@ private fun PutarScreen(judul: Judul, ep: Int, kembali: () -> Unit) {
     var subText by remember { mutableStateOf("") }
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
 
-    LaunchedEffect(judul.anilistId, ep) {
-        val aid = judul.anilistId
-        if (aid == null) { status = "Sumber stream belum tersedia."; return@LaunchedEffect }
+    LaunchedEffect(judul.provider, judul.providerId, ep) {
         try {
-            val semua = daftarStream(aid, ep)
+            val semua = daftarStream(judul, ep)
             status = "Memeriksa ${semua.size} calon stream..."
             val lolos = mutableListOf<StreamInfo>()
             for (c in semua) if (probeStream(c)) lolos.add(c)
