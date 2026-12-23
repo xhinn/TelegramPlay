@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -118,12 +120,13 @@ private suspend fun detail(j: Judul): Detail {
     return Detail(merged, o.optString("description"), eps)
 }
 
-private suspend fun stream(anilistId: Int, ep: Int): StreamInfo {
+private suspend fun daftarStream(anilistId: Int, ep: Int): List<StreamInfo> {
     val root = JSONObject(ambilTeks("$RESOLVER/api/stream/$anilistId-$ep?source=miruro"))
     val data = root.optJSONObject("data") ?: root
     val streams = data.optJSONArray("streams") ?: throw Exception("Stream kosong")
     if (streams.length() == 0) throw Exception("Stream kosong")
-    val s = streams.getJSONObject(0)
+    return (0 until streams.length()).map { idx ->
+    val s = streams.getJSONObject(idx)
     val h = mutableMapOf<String, String>()
     s.optJSONObject("headers")?.let { ho ->
         ho.keys().forEach { k -> h[k] = ho.optString(k) }
@@ -135,8 +138,40 @@ private suspend fun stream(anilistId: Int, ep: Int): StreamInfo {
         val x = subs.getJSONObject(i)
         if (x.optString("bahasa") == "id") { sub = normalisasi(x.optString("url")); break }
     }
-    return StreamInfo(normalisasi(s.optString("url")), h, sub,
+    StreamInfo(normalisasi(s.optString("url")), h, sub,
         listOf(s.optString("provider"), s.optString("quality")).filter { it.isNotBlank() }.joinToString(" "))
+    }.filter { it.url.isNotBlank() }.distinctBy { it.url }
+}
+
+
+private suspend fun probeStream(s: StreamInfo): Boolean = withContext(Dispatchers.IO) {
+    fun ambil(u: String): String? = try {
+        val c = URL(u).openConnection() as HttpURLConnection
+        c.connectTimeout = 10000; c.readTimeout = 15000
+        c.instanceFollowRedirects = true
+        s.headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+        if (c.responseCode !in 200..299) { c.disconnect(); null }
+        else c.inputStream.bufferedReader().use { it.readText() }
+    } catch (e: Exception) { null }
+    fun absolut(base: String, ref: String) = URL(URL(base), ref).toString()
+    val master = ambil(s.url) ?: return@withContext false
+    if (!s.url.contains(".m3u8")) return@withContext true
+    var variant = master.lines().map { it.trim() }
+        .firstOrNull { it.isNotEmpty() && !it.startsWith("#") } ?: return@withContext false
+    var vUrl = absolut(s.url, variant)
+    var isi = if (variant.contains(".m3u8")) ambil(vUrl) ?: return@withContext false else master
+    if (!variant.contains(".m3u8")) vUrl = s.url
+    val seg = isi.lines().map { it.trim() }
+        .firstOrNull { it.isNotEmpty() && !it.startsWith("#") } ?: return@withContext false
+    try {
+        val c = URL(absolut(vUrl, seg)).openConnection() as HttpURLConnection
+        c.connectTimeout = 10000; c.readTimeout = 15000
+        c.instanceFollowRedirects = true
+        s.headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+        val ok = c.responseCode in 200..299
+        if (ok) c.inputStream.use { it.read() }
+        c.disconnect(); ok
+    } catch (e: Exception) { false }
 }
 
 private fun parseVtt(vtt: String): List<Cue> {
@@ -320,7 +355,9 @@ private fun DetailScreen(judul: Judul, kembali: () -> Unit, putar: (Int) -> Unit
 private fun PutarScreen(judul: Judul, ep: Int, kembali: () -> Unit) {
     val ctx = LocalContext.current
     var status by remember { mutableStateOf("Menyiapkan stream langsung...") }
-    var info by remember { mutableStateOf<StreamInfo?>(null) }
+    var daftar by remember { mutableStateOf<List<StreamInfo>>(emptyList()) }
+    var indeks by remember { mutableStateOf(0) }
+    val info = daftar.getOrNull(indeks)
     var cues by remember { mutableStateOf<List<Cue>>(emptyList()) }
     var subText by remember { mutableStateOf("") }
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
@@ -329,9 +366,14 @@ private fun PutarScreen(judul: Judul, ep: Int, kembali: () -> Unit) {
         val aid = judul.anilistId
         if (aid == null) { status = "Sumber stream belum tersedia."; return@LaunchedEffect }
         try {
-            val s = stream(aid, ep)
-            info = s
-            status = "HLS langsung ${s.label} • ${s.url.take(60)}..."
+            val semua = daftarStream(aid, ep)
+            status = "Memeriksa ${semua.size} calon stream..."
+            val lolos = mutableListOf<StreamInfo>()
+            for (c in semua) if (probeStream(c)) lolos.add(c)
+            daftar = if (lolos.isNotEmpty()) lolos else semua
+            indeks = 0
+            val s = daftar[0]
+            status = "HLS langsung ${s.label} • calon 1/${daftar.size}"
             if (s.subUrl != null) {
                 try { cues = parseVtt(ambilTeks(s.subUrl)); status += "\nSub Indonesia ${cues.size} baris" }
                 catch (e: Exception) { status += "\nSub gagal: ${e.message}" }
@@ -351,6 +393,14 @@ private fun PutarScreen(judul: Judul, ep: Int, kembali: () -> Unit) {
             HlsMediaSource.Factory(factory).createMediaSource(item)
         else ProgressiveMediaSource.Factory(factory).createMediaSource(item)
         val p = ExoPlayer.Builder(ctx).build()
+        p.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                if (indeks + 1 < daftar.size) {
+                    status = "Calon ${indeks + 1} gagal (${error.errorCodeName}), coba calon berikutnya..."
+                    indeks += 1
+                } else status = "Semua calon stream gagal: ${error.errorCodeName} ${error.message ?: ""}"
+            }
+        })
         p.setMediaSource(source); p.prepare(); p.playWhenReady = true
         player = p
         onDispose { p.release(); if (player == p) player = null }
