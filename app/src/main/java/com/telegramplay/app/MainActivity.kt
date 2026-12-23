@@ -1,215 +1,259 @@
 package com.telegramplay.app
 
-import android.graphics.Color
-import android.content.Context
-import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.net.URLEncoder
 
-private const val DAFTAR_URL =
-    "https://raw.githubusercontent.com/xhinn/data-aplikasi/main/hls/telegram/daftar.json"
-private const val API_PUTAR = "https://animekit-api.pages.dev/api/putar"
+private const val API = "https://animeid-api.vercel.app"
+private const val RESOLVER = "https://animekit.go.altare.global"
+private const val UA = "Mozilla/5.0 (Linux; Android 14; SM-A155F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-private data class EpisodeTelegram(val mal: Int, val ep: Int, val judul: String)
+data class Judul(
+    val provider: String, val providerId: Int, val title: String,
+    val poster: String?, val banner: String?, val score: String?,
+    val year: String?, val status: String?, val genres: String,
+    val eps: Int, val anilistId: Int?
+)
+data class Detail(val judul: Judul, val desc: String, val episodes: List<Int>)
+data class StreamInfo(val url: String, val headers: Map<String, String>, val subUrl: String?, val label: String)
+data class Cue(val startMs: Long, val endMs: Long, val text: String)
 
-private fun ambilTeks(url: String): String? {
-    val koneksi = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 15000
-        readTimeout = 20000
-        setRequestProperty("User-Agent", "TelegramPlay/1.0")
-    }
-    return try {
-        if (koneksi.responseCode !in 200..299) return null
-        koneksi.inputStream.bufferedReader(Charsets.UTF_8).readText()
-    } catch (_: Exception) {
-        null
-    } finally {
-        koneksi.disconnect()
-    }
-}
-
-private fun judulDariJikan(mal: Int): String {
-    val teks = ambilTeks("https://api.jikan.moe/v4/anime/$mal") ?: return "MAL $mal"
-    return try {
-        val data = JSONObject(teks).optJSONObject("data") ?: return "MAL $mal"
-        val judul = data.optString("title_english").ifBlank { data.optString("title") }
-        judul.ifBlank { "MAL $mal" }
-    } catch (_: Exception) {
-        "MAL $mal"
-    }
-}
-
-private fun ambilDaftar(): List<EpisodeTelegram> {
-    // Daftar saja dulu (cepat). Judul dari Jikan diambil belakangan
-    // supaya daftar langsung tampil dan bisa diketuk, tidak menunggu
-    // Jikan yang bisa lambat.
-    val teks = ambilTeks(DAFTAR_URL) ?: return emptyList()
-    val hasil = mutableListOf<EpisodeTelegram>()
-    return try {
-        val obj = JSONObject(teks)
-        val kunci = obj.keys()
-        while (kunci.hasNext()) {
-            val mal = kunci.next().toIntOrNull() ?: continue
-            val arr = obj.optJSONArray(mal.toString()) ?: continue
-            for (i in 0 until arr.length()) {
-                val ep = arr.optInt(i, -1)
-                if (ep > 0) hasil.add(EpisodeTelegram(mal, ep, "MAL $mal"))
-            }
-        }
-        hasil.sortedWith(compareBy({ it.mal }, { it.ep }))
-    } catch (_: Exception) {
-        hasil
-    }
-}
-
-// ---- Deteksi bug (crash + galat putar) ----
-// Tiap galat/crash ditulis ke berkas bug-terakhir.txt di penyimpanan
-// aplikasi. Saat aplikasi dibuka lagi, isi berkas itu tampil di layar
-// daftar supaya bisa difoto dan dikirim — jadi penyebab aplikasi
-// keluar sendiri bisa dibaca tanpa ADB.
-private const val BERKAS_BUG = "bug-terakhir.txt"
-
-private fun capWaktu(): String =
-    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-
-private fun simpanBug(konteks: Context, judul: String, isi: String) {
-    try {
-        val berkas = File(konteks.filesDir, BERKAS_BUG)
-        val lama = if (berkas.exists()) berkas.readText() else ""
-        // Simpan yang terbaru di atas, potong supaya tidak membesar.
-        val baru = "=== $judul — ${capWaktu()} ===\n$isi\n\n"
-        berkas.writeText((baru + lama).take(8000))
-    } catch (_: Exception) {
-    }
-}
-
-private fun bacaBug(konteks: Context): String? {
-    return try {
-        val berkas = File(konteks.filesDir, BERKAS_BUG)
-        if (berkas.exists()) berkas.readText().ifBlank { null } else null
-    } catch (_: Exception) {
-        null
-    }
-}
-
-private fun hapusBug(konteks: Context) {
-    try {
-        File(konteks.filesDir, BERKAS_BUG).delete()
-    } catch (_: Exception) {
-    }
-}
-
-private fun pasangDeteksiBug(konteks: Context) {
-    val lama = Thread.getDefaultUncaughtExceptionHandler()
-    Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-        try {
-            val jejak = error.stackTraceToString().take(4000)
-            simpanBug(
-                konteks,
-                "CRASH di thread ${thread.name}",
-                "${error.javaClass.name}: ${error.message}\n$jejak",
-            )
-        } catch (_: Exception) {
-        }
-        lama?.uncaughtException(thread, error)
-    }
-}
-
-@UnstableApi
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pasangDeteksiBug(applicationContext)
         setContent {
-            MaterialTheme {
-                var daftar by remember { mutableStateOf<List<EpisodeTelegram>?>(null) }
-                var galatDaftar by remember { mutableStateOf<String?>(null) }
-                var putar by remember { mutableStateOf<EpisodeTelegram?>(null) }
-                var muatUlang by remember { mutableStateOf(0) }
-                var logBug by remember { mutableStateOf<String?>(null) }
+            MaterialTheme(colorScheme = darkColorScheme(
+                primary = Color.White, background = Color.Black, surface = Color(0xFF1F1F1F),
+                onBackground = Color.White, onSurface = Color.White
+            )) { Surface(Modifier.fillMaxSize(), color = Color.Black) { Aplikasi() } }
+        }
+    }
+}
 
-                LaunchedEffect(Unit) {
-                    logBug = withContext(Dispatchers.IO) { bacaBug(applicationContext) }
-                }
+private fun normalisasi(u: String): String =
+    u.replace("http://sg-sgp07.altare.global:29470", RESOLVER)
+        .replace(Regex("^http://sg-sgp\\d+\\.altare\\.global:\\d+"), RESOLVER)
 
-                LaunchedEffect(muatUlang) {
-                    // Daftar tampil dulu (cepat), judul menyusul.
-                    val isi = withContext(Dispatchers.IO) { ambilDaftar() }
-                    if (isi.isEmpty()) galatDaftar = "Belum ada episode di Telegram, atau tidak bisa memuat daftar."
-                    daftar = isi
-                    // Judul dari Jikan di latar, satu-satu; bila gagal,
-                    // judul cadangan "MAL <id>" tetap tampil.
-                    if (isi.isNotEmpty()) {
-                        withContext(Dispatchers.IO) {
-                            val perMal = isi.map { it.mal }.distinct()
-                            val judulBaru = perMal.associateWith { judulDariJikan(it) }
-                            daftar = isi.map { ep ->
-                                ep.copy(judul = judulBaru[ep.mal] ?: ep.judul)
-                            }.sortedWith(compareBy({ it.judul }, { it.ep }))
+private suspend fun ambilTeks(url: String): String = withContext(Dispatchers.IO) {
+    val c = URL(url).openConnection() as HttpURLConnection
+    c.connectTimeout = 20000; c.readTimeout = 60000
+    c.setRequestProperty("User-Agent", UA)
+    c.inputStream.bufferedReader().use { it.readText() }
+}
+
+private fun parseJudul(o: JSONObject): Judul {
+    val g = o.optJSONArray("genres")
+    val genres = if (g == null) "" else (0 until g.length()).joinToString(", ") { g.optString(it) }
+    return Judul(
+        o.optString("provider", "anikoto"), o.optInt("providerId"),
+        o.optString("title", "Tanpa judul"),
+        o.optString("posterUrl").ifBlank { null }, o.optString("bannerUrl").ifBlank { null },
+        if (o.isNull("score")) null else o.optDouble("score").toString(),
+        if (o.isNull("year")) null else o.optInt("year").toString(),
+        o.optString("status").ifBlank { null }, genres,
+        o.optInt("subEpisodeCount", o.optInt("episodeCount")),
+        if (o.isNull("anilistId") || o.optInt("anilistId") == 0) null else o.optInt("anilistId")
+    )
+}
+
+private suspend fun katalog(url: String): List<Judul> {
+    val root = JSONObject(ambilTeks(url))
+    val arr = root.optJSONArray("items") ?: return emptyList()
+    return (0 until arr.length()).map { parseJudul(arr.getJSONObject(it)) }
+}
+
+private suspend fun detail(j: Judul): Detail {
+    val o = JSONObject(ambilTeks("$API/api/anime/${j.provider}/${j.providerId}"))
+    val base = parseJudul(o)
+    val merged = base.copy(
+        poster = base.poster ?: j.poster, banner = base.banner ?: j.banner,
+        anilistId = base.anilistId ?: j.anilistId
+    )
+    val arr = o.optJSONArray("episodes")
+    val eps = if (arr != null && arr.length() > 0)
+        (0 until arr.length()).map { arr.getJSONObject(it).optInt("number", it + 1) }
+    else (1..maxOf(merged.eps, 1)).toList()
+    return Detail(merged, o.optString("description"), eps)
+}
+
+private suspend fun stream(anilistId: Int, ep: Int): StreamInfo {
+    val root = JSONObject(ambilTeks("$RESOLVER/api/stream/$anilistId-$ep?source=miruro"))
+    val data = root.optJSONObject("data") ?: root
+    val streams = data.optJSONArray("streams") ?: throw Exception("Stream kosong")
+    if (streams.length() == 0) throw Exception("Stream kosong")
+    val s = streams.getJSONObject(0)
+    val h = mutableMapOf<String, String>()
+    s.optJSONObject("headers")?.let { ho ->
+        ho.keys().forEach { k -> h[k] = ho.optString(k) }
+    }
+    if (!h.containsKey("User-Agent")) h["User-Agent"] = UA
+    var sub: String? = null
+    val subs = s.optJSONArray("subtitles")
+    if (subs != null) for (i in 0 until subs.length()) {
+        val x = subs.getJSONObject(i)
+        if (x.optString("bahasa") == "id") { sub = normalisasi(x.optString("url")); break }
+    }
+    return StreamInfo(normalisasi(s.optString("url")), h, sub,
+        listOf(s.optString("provider"), s.optString("quality")).filter { it.isNotBlank() }.joinToString(" "))
+}
+
+private fun parseVtt(vtt: String): List<Cue> {
+    fun ms(t: String): Long {
+        val p = t.trim().replace(',', '.').split(":")
+        return try {
+            val sec = p.last().toDouble()
+            val m = if (p.size >= 2) p[p.size - 2].toLong() else 0
+            val h = if (p.size >= 3) p[p.size - 3].toLong() else 0
+            ((h * 60 + m) * 60 * 1000 + (sec * 1000).toLong())
+        } catch (e: Exception) { 0 }
+    }
+    val cues = mutableListOf<Cue>()
+    for (blok in vtt.replace("\r\n", "\n").split("\n\n")) {
+        val lines = blok.lines().filter { it.isNotBlank() }
+        val idx = lines.indexOfFirst { it.contains("-->") }
+        if (idx < 0) continue
+        val parts = lines[idx].split("-->")
+        if (parts.size < 2) continue
+        val text = lines.drop(idx + 1).joinToString("\n")
+            .replace(Regex("<[^>]+>"), "").trim()
+        if (text.isNotEmpty()) cues.add(Cue(ms(parts[0]), ms(parts[1].trim().split(" ")[0]), text))
+    }
+    return cues
+}
+
+private val cachePoster = mutableMapOf<String, Bitmap>()
+
+@Composable
+private fun Poster(url: String?, modifier: Modifier) {
+    var bmp by remember(url) { mutableStateOf(url?.let { cachePoster[it] }) }
+    LaunchedEffect(url) {
+        if (url != null && bmp == null) {
+            bmp = withContext(Dispatchers.IO) {
+                try {
+                    val c = URL(url).openConnection() as HttpURLConnection
+                    c.connectTimeout = 15000; c.readTimeout = 30000
+                    c.setRequestProperty("User-Agent", UA)
+                    BitmapFactory.decodeStream(c.inputStream)?.also { cachePoster[url] = it }
+                } catch (e: Exception) { null }
+            }
+        }
+    }
+    Box(modifier.background(Color(0xFF1F1F1F)), contentAlignment = Alignment.Center) {
+        val b = bmp
+        if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Text("Anime.id", color = Color.Gray, fontSize = 12.sp)
+    }
+}
+
+private sealed interface Layar {
+    data object Beranda : Layar
+    data class DetailLayar(val judul: Judul) : Layar
+    data class Putar(val judul: Judul, val ep: Int) : Layar
+}
+
+@Composable
+private fun Aplikasi() {
+    var layar by remember { mutableStateOf<Layar>(Layar.Beranda) }
+    when (val l = layar) {
+        is Layar.Beranda -> Beranda { layar = Layar.DetailLayar(it) }
+        is Layar.DetailLayar -> DetailScreen(l.judul,
+            kembali = { layar = Layar.Beranda },
+            putar = { ep -> layar = Layar.Putar(l.judul, ep) })
+        is Layar.Putar -> PutarScreen(l.judul, l.ep) { layar = Layar.DetailLayar(l.judul) }
+    }
+}
+
+@Composable
+private fun Beranda(buka: (Judul) -> Unit) {
+    var items by remember { mutableStateOf<List<Judul>>(emptyList()) }
+    var recent by remember { mutableStateOf<List<Judul>>(emptyList()) }
+    var status by remember { mutableStateOf("Memuat katalog...") }
+    var query by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        try {
+            val r = katalog("$API/api/catalog/recent?page=1&perPage=48")
+            recent = r; items = r; status = "${r.size} judul terbaru"
+        } catch (e: Exception) { status = "Gagal memuat: ${e.message}" }
+    }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text("Anime.id", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("Stream langsung HLS + sub Indonesia", color = Color.Gray, fontSize = 13.sp)
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(query, { query = it }, Modifier.weight(1f),
+                placeholder = { Text("Cari judul...") }, singleLine = true)
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = {
+                val q = query.trim()
+                if (q.isEmpty()) { items = recent; status = "${recent.size} judul terbaru" }
+                else scope.launch {
+                    status = "Mencari $q..."
+                    try {
+                        val r = katalog("$API/api/catalog/search?q=${URLEncoder.encode(q, "UTF-8")}&page=1&perPage=48")
+                        if (r.isNotEmpty()) { items = r; status = "${r.size} hasil cari" }
+                        else {
+                            val lokal = recent.filter { it.title.contains(q, true) }
+                            items = lokal; status = if (lokal.isEmpty()) "Tidak ada hasil untuk $q" else "${lokal.size} hasil cari"
                         }
-                    }
+                    } catch (e: Exception) { status = "Cari gagal: ${e.message}" }
                 }
-
-                val target = putar
-                if (target == null) {
-                    LayarDaftar(daftar, galatDaftar, logBug, onPilih = { putar = it }, onCobaLagi = {
-                        // Coba lagi: muat ulang daftar.
-                        galatDaftar = null
-                        daftar = null
-                        muatUlang++
-                    }, onHapusBug = {
-                        hapusBug(applicationContext)
-                        logBug = null
-                    })
-                } else {
-                    LayarPutar(target) { putar = null }
+            }) { Text("Cari") }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(status, color = Color.Gray, fontSize = 13.sp)
+        Spacer(Modifier.height(8.dp))
+        LazyVerticalGrid(GridCells.Fixed(3), horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize()) {
+            items(items) { j ->
+                Column(Modifier.clickable { buka(j) }) {
+                    Poster(j.poster, Modifier.fillMaxWidth().aspectRatio(0.7f).clip(RoundedCornerShape(8.dp)))
+                    Spacer(Modifier.height(4.dp))
+                    Text(j.title, color = Color.White, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(listOfNotNull(j.year, if (j.eps > 0) "${j.eps} ep" else null).joinToString(" • "),
+                        color = Color.Gray, fontSize = 11.sp)
                 }
             }
         }
@@ -217,157 +261,136 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun LayarDaftar(
-    daftar: List<EpisodeTelegram>?,
-    galat: String?,
-    logBug: String?,
-    onPilih: (EpisodeTelegram) -> Unit,
-    onCobaLagi: () -> Unit,
-    onHapusBug: () -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("Pemutar Telegram", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            "Video yang sudah diunggah ke Telegram. Ketuk episode untuk memutar.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        if (logBug != null) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Catatan bug terakhir (foto lalu kirim):", style = MaterialTheme.typography.titleSmall)
-                    Text(logBug, style = MaterialTheme.typography.bodySmall)
-                    Button(onClick = onHapusBug) { Text("Hapus catatan bug") }
+private fun DetailScreen(judul: Judul, kembali: () -> Unit, putar: (Int) -> Unit) {
+    var detail by remember { mutableStateOf<Detail?>(null) }
+    var status by remember { mutableStateOf("Memuat detail...") }
+    LaunchedEffect(judul.providerId) {
+        try { detail = detail(judul); status = "" }
+        catch (e: Exception) { status = "Gagal: ${e.message}" }
+    }
+    val d = detail
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            Box {
+                Poster(d?.judul?.banner ?: judul.banner ?: judul.poster,
+                    Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                TextButton(onClick = kembali, Modifier.align(Alignment.TopStart)) { Text("< Kembali", color = Color.White) }
+            }
+            Column(Modifier.padding(16.dp)) {
+                Text((d?.judul ?: judul).title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text(listOfNotNull((d?.judul ?: judul).year, (d?.judul ?: judul).status,
+                    (d?.judul ?: judul).score?.let { "Skor $it" }).joinToString(" • "),
+                    color = Color.Gray, fontSize = 13.sp)
+                if ((d?.judul ?: judul).genres.isNotBlank())
+                    Text((d?.judul ?: judul).genres, color = Color.Gray, fontSize = 13.sp)
+                if (status.isNotEmpty()) Text(status, color = Color.Gray)
+                if (!d?.desc.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(d!!.desc, color = Color.LightGray, fontSize = 14.sp)
                 }
+                Spacer(Modifier.height(16.dp))
+                Text("Episode", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                if (d != null && d.judul.anilistId == null)
+                    Text("Sumber stream belum tersedia untuk judul ini.", color = Color.Gray)
+                Spacer(Modifier.height(8.dp))
             }
         }
-        when {
-            daftar == null -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CircularProgressIndicator()
-                        Text("Memuat daftar…", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-            daftar.isEmpty() -> {
-                Text(galat ?: "Belum ada episode.")
-                Button(onClick = onCobaLagi) { Text("Coba lagi") }
-            }
-            else -> {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(daftar, key = { "${it.mal}-${it.ep}" }) { ep ->
-                        Card(
-                            modifier = Modifier.fillMaxWidth().clickable { onPilih(ep) },
-                        ) {
-                            Column(Modifier.padding(16.dp)) {
-                                Text(ep.judul, style = MaterialTheme.typography.titleMedium)
-                                Text("Episode ${ep.ep} • Telegram 1080p")
-                            }
+        if (d != null) {
+            val rows = d.episodes.chunked(5)
+            items(rows) { row ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (ep in row) {
+                        Button(onClick = { putar(ep) }, enabled = d.judul.anilistId != null,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 8.dp)) {
+                            Text("$ep", fontSize = 13.sp)
                         }
                     }
+                    repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
+        item { Spacer(Modifier.height(24.dp)) }
     }
 }
 
-@UnstableApi
+@OptIn(UnstableApi::class)
 @Composable
-private fun LayarPutar(ep: EpisodeTelegram, onKembali: () -> Unit) {
-    // Tombol kembali sistem di layar putar -> kembali ke daftar dulu
-    // (bukan langsung menutup aplikasi). Di daftar, tombol kembali
-    // sistem menutup aplikasi seperti biasa.
-    BackHandler { onKembali() }
-    val konteks = LocalContext.current
-    var galat by remember { mutableStateOf<String?>(null) }
+private fun PutarScreen(judul: Judul, ep: Int, kembali: () -> Unit) {
+    val ctx = LocalContext.current
+    var status by remember { mutableStateOf("Menyiapkan stream langsung...") }
+    var info by remember { mutableStateOf<StreamInfo?>(null) }
+    var cues by remember { mutableStateOf<List<Cue>>(emptyList()) }
+    var subText by remember { mutableStateOf("") }
+    var player by remember { mutableStateOf<ExoPlayer?>(null) }
 
-    val player = remember {
-        // Buffer lebih besar supaya tidak sering macet di 4G: simpan
-        // sampai 100 detik ke depan, dan tunggu 10 detik terisi
-        // sebelum mulai / lanjut sesudah macet.
-        val kontrolMuat = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                50_000, // minBufferMs
-                100_000, // maxBufferMs
-                2_500, // bufferForPlaybackMs — mulai lebih cepat (dulu 10_000)
-                5_000, // bufferForPlaybackAfterRebufferMs — lanjut lebih cepat sesudah macet (dulu 10_000)
-            )
-            .build()
-        ExoPlayer.Builder(konteks)
-            .setLoadControl(kontrolMuat)
-            .build().apply {
-            addListener(object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) {
-                    val pesan = "Gagal memutar (kode ${error.errorCode}): ${error.message ?: "-"}"
-                    galat = pesan
-                    // Catat juga ke berkas bug supaya terbaca di layar daftar.
-                    val sebab = error.cause?.let { "\nPenyebab: ${it.javaClass.name}: ${it.message}" } ?: ""
-                    simpanBug(konteks, "GALAT PUTAR", "$pesan$sebab")
-                }
-            })
+    LaunchedEffect(judul.anilistId, ep) {
+        val aid = judul.anilistId
+        if (aid == null) { status = "Sumber stream belum tersedia."; return@LaunchedEffect }
+        try {
+            val s = stream(aid, ep)
+            info = s
+            status = "HLS langsung ${s.label} • ${s.url.take(60)}..."
+            if (s.subUrl != null) {
+                try { cues = parseVtt(ambilTeks(s.subUrl)); status += "\nSub Indonesia ${cues.size} baris" }
+                catch (e: Exception) { status += "\nSub gagal: ${e.message}" }
+            }
+        } catch (e: Exception) { status = "Stream gagal: ${e.message}" }
+    }
+
+    DisposableEffect(info?.url) {
+        val s = info
+        if (s == null) return@DisposableEffect onDispose { }
+        val factory = DefaultHttpDataSource.Factory()
+            .setUserAgent(s.headers["User-Agent"] ?: UA)
+            .setDefaultRequestProperties(s.headers.filterKeys { it != "User-Agent" })
+            .setAllowCrossProtocolRedirects(true)
+        val item = MediaItem.fromUri(s.url)
+        val source = if (s.url.contains(".m3u8"))
+            HlsMediaSource.Factory(factory).createMediaSource(item)
+        else ProgressiveMediaSource.Factory(factory).createMediaSource(item)
+        val p = ExoPlayer.Builder(ctx).build()
+        p.setMediaSource(source); p.prepare(); p.playWhenReady = true
+        player = p
+        onDispose { p.release(); if (player == p) player = null }
+    }
+
+    LaunchedEffect(player, cues) {
+        while (true) {
+            val p = player
+            if (p != null && cues.isNotEmpty()) {
+                val pos = p.currentPosition
+                subText = cues.firstOrNull { pos in it.startMs..it.endMs }?.text ?: ""
+            }
+            delay(200)
         }
-    }
-
-    DisposableEffect(player) {
-        onDispose { player.release() }
-    }
-
-    LaunchedEffect(player, ep) {
-        val urlPutar = "$API_PUTAR?sumber=telegram&mal=${ep.mal}&ep=${ep.ep}"
-        // Sub dikembalikan: penyebab crash ternyata BUKAN sub, melainkan
-        // R8 yang membuang HlsMediaSource$Factory (catatan bug 20:24) —
-        // sudah dijaga di proguard-rules.pro.
-        val urlSub =
-            "https://raw.githubusercontent.com/xhinn/data-aplikasi/main/hls/telegram/${ep.mal}-e${ep.ep}-sub-id.vtt"
-        val sub = MediaItem.SubtitleConfiguration.Builder(Uri.parse(urlSub))
-            .setMimeType(MimeTypes.TEXT_VTT)
-            .setLanguage("id")
-            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-            .build()
-        val item = MediaItem.Builder()
-            .setUri(urlPutar)
-            .setMimeType(MimeTypes.APPLICATION_M3U8)
-            .setSubtitleConfigurations(listOf(sub))
-            .build()
-        player.setMediaItem(item)
-        player.prepare()
-        player.playWhenReady = true
     }
 
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        useController = true
-                        // Gaya sub fansub: teks putih, garis tepi hitam,
-                        // tanpa kotak hitam di belakang teks.
-                        subtitleView?.setStyle(
-                            CaptionStyleCompat(
-                                Color.WHITE, // warna teks
-                                Color.TRANSPARENT, // latar teks (tanpa kotak hitam)
-                                Color.TRANSPARENT, // latar jendela
-                                CaptionStyleCompat.EDGE_TYPE_OUTLINE, // tepi garis luar
-                                Color.BLACK, // warna garis tepi
-                                null, // jenis huruf bawaan
-                            ),
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = kembali) { Text("< Kembali", color = Color.White) }
+            Text("${judul.title} • Episode $ep", color = Color.White, fontSize = 15.sp,
+                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("${ep.judul} — Episode ${ep.ep}", style = MaterialTheme.typography.titleMedium)
-            Text("Sub Indonesia (bila tersedia di Telegram).", style = MaterialTheme.typography.bodySmall)
-            if (galat != null) {
-                Text(galat!!, style = MaterialTheme.typography.bodyMedium)
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
+            val p = player
+            if (p != null) {
+                AndroidView(factory = { c ->
+                    PlayerView(c).apply { useController = true; this.player = p }
+                }, update = { it.player = p }, modifier = Modifier.fillMaxSize())
+            } else {
+                Text(status, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(16.dp),
+                    textAlign = TextAlign.Center)
             }
-            Button(onClick = onKembali) { Text("Kembali ke daftar") }
+            if (subText.isNotEmpty()) {
+                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 42.dp, start = 16.dp, end = 16.dp)
+                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)) {
+                    Text(subText, color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center)
+                }
+            }
         }
+        Text(status, color = Color.Gray, fontSize = 12.sp, modifier = Modifier.padding(16.dp))
     }
 }
