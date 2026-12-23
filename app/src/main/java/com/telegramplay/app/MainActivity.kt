@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -95,11 +96,14 @@ private fun parseJudul(o: JSONObject): Judul {
     )
 }
 
-private suspend fun katalog(url: String): List<Judul> {
+private data class Halaman(val items: List<Judul>, val total: Int, val hasNext: Boolean)
+private suspend fun katalogHalaman(url: String): Halaman {
     val root = JSONObject(ambilTeks(url))
-    val arr = root.optJSONArray("items") ?: return emptyList()
-    return (0 until arr.length()).map { parseJudul(arr.getJSONObject(it)) }
+    val arr = root.optJSONArray("items") ?: return Halaman(emptyList(), 0, false)
+    return Halaman((0 until arr.length()).map { parseJudul(arr.getJSONObject(it)) },
+        root.optInt("total", arr.length()), root.optBoolean("hasNextPage"))
 }
+private suspend fun katalog(url: String): List<Judul> = katalogHalaman(url).items
 
 private suspend fun detail(j: Judul): Detail {
     val o = JSONObject(ambilTeks("$API/api/anime/${j.provider}/${j.providerId}"))
@@ -241,51 +245,68 @@ private fun Aplikasi() {
 @Composable
 private fun Beranda(buka: (Judul) -> Unit) {
     var items by remember { mutableStateOf<List<Judul>>(emptyList()) }
-    var recent by remember { mutableStateOf<List<Judul>>(emptyList()) }
     var status by remember { mutableStateOf("Memuat katalog...") }
     var query by remember { mutableStateOf("") }
+    var halaman by remember { mutableStateOf(0) }
+    var total by remember { mutableStateOf(0) }
+    var adaLagi by remember { mutableStateOf(true) }
+    var memuat by remember { mutableStateOf(false) }
+    var modeCari by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
+    val gridState = rememberLazyGridState()
+
+    suspend fun muatHalaman(berikutnya: Boolean) {
+        if (memuat || (berikutnya && !adaLagi)) return
+        memuat = true
         try {
-            val r = katalog("$API/api/catalog/recent?page=1&perPage=48")
-            recent = r; items = r; status = "${r.size} judul terbaru"
+            val page = if (berikutnya) halaman + 1 else 1
+            val url = if (modeCari.isEmpty())
+                "$API/api/catalog/all?page=$page&perPage=50"
+            else "$API/api/catalog/search?q=${URLEncoder.encode(modeCari, "UTF-8")}&page=$page&perPage=50"
+            val h = katalogHalaman(url)
+            halaman = page; total = h.total; adaLagi = h.hasNext
+            items = if (berikutnya) (items + h.items).distinctBy { it.provider + it.providerId } else h.items
+            status = if (modeCari.isEmpty())
+                "${items.size} dari $total judul" + if (adaLagi) " • gulir untuk semua" else " • semua masuk"
+            else "${items.size} dari $total hasil cari"
         } catch (e: Exception) { status = "Gagal memuat: ${e.message}" }
+        memuat = false
+    }
+
+    LaunchedEffect(Unit) { muatHalaman(false) }
+    LaunchedEffect(gridState, items.size, adaLagi, modeCari) {
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { last ->
+                if (items.isNotEmpty() && adaLagi && last >= items.size - 12) muatHalaman(true)
+            }
     }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text("Anime.id", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        Text("Stream langsung HLS + sub Indonesia", color = Color.Gray, fontSize = 13.sp)
+        Text("Semua judul • stream langsung + sub Indonesia", color = Color.Gray, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it }, Modifier.weight(1f),
-                placeholder = { Text("Cari judul...") }, singleLine = true)
+                placeholder = { Text("Cari semua judul...") }, singleLine = true)
             Spacer(Modifier.width(8.dp))
             Button(onClick = {
-                val q = query.trim()
-                if (q.isEmpty()) { items = recent; status = "${recent.size} judul terbaru" }
-                else scope.launch {
-                    status = "Mencari $q..."
-                    try {
-                        val r = katalog("$API/api/catalog/search?q=${URLEncoder.encode(q, "UTF-8")}&page=1&perPage=48")
-                        if (r.isNotEmpty()) { items = r; status = "${r.size} hasil cari" }
-                        else {
-                            val lokal = recent.filter { it.title.contains(q, true) }
-                            items = lokal; status = if (lokal.isEmpty()) "Tidak ada hasil untuk $q" else "${lokal.size} hasil cari"
-                        }
-                    } catch (e: Exception) { status = "Cari gagal: ${e.message}" }
-                }
+                modeCari = query.trim(); halaman = 0; adaLagi = true; items = emptyList()
+                status = if (modeCari.isEmpty()) "Memuat katalog..." else "Mencari $modeCari..."
+                scope.launch { muatHalaman(false) }
             }) { Text("Cari") }
         }
         Spacer(Modifier.height(8.dp))
-        Text(status, color = Color.Gray, fontSize = 13.sp)
+        Text(status + if (memuat && items.isNotEmpty()) " • memuat..." else "",
+            color = Color.Gray, fontSize = 13.sp)
         Spacer(Modifier.height(8.dp))
-        LazyVerticalGrid(GridCells.Fixed(3), horizontalArrangement = Arrangement.spacedBy(10.dp),
+        LazyVerticalGrid(GridCells.Fixed(3), state = gridState,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize()) {
-            items(items) { j ->
+            items(items, key = { it.provider + it.providerId }) { j ->
                 Column(Modifier.clickable { buka(j) }) {
                     Poster(j.poster, Modifier.fillMaxWidth().aspectRatio(0.7f).clip(RoundedCornerShape(8.dp)))
                     Spacer(Modifier.height(4.dp))
                     Text(j.title, color = Color.White, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(listOfNotNull(j.year, if (j.eps > 0) "${j.eps} ep" else null).joinToString(" • "),
+                    Text(listOfNotNull(j.year, if (j.eps > 0) "${j.eps} ep" else null).joinToString(" \u2022 "),
                         color = Color.Gray, fontSize = 11.sp)
                 }
             }
